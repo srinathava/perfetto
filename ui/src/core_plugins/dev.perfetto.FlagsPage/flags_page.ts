@@ -16,7 +16,7 @@ import m from 'mithril';
 import {Icons} from '../../base/semantic_icons';
 import {channelChanged, getNextChannel, setChannel} from '../../core/channels';
 import {featureFlags} from '../../core/feature_flags';
-import {Flag, OverrideState} from '../../public/feature_flag';
+import {Flag, NumberFlag, OverrideState} from '../../public/feature_flag';
 import {Button, ButtonVariant} from '../../widgets/button';
 import {CardStack} from '../../widgets/card';
 import {EmptyState} from '../../widgets/empty_state';
@@ -120,6 +120,56 @@ class FlagWidget implements m.ClassComponent<FlagWidgetAttrs> {
   }
 }
 
+interface NumberFlagWidgetAttrs {
+  readonly flag: NumberFlag;
+  readonly focused: boolean;
+}
+
+class NumberFlagWidget implements m.ClassComponent<NumberFlagWidgetAttrs> {
+  view({attrs}: m.Vnode<NumberFlagWidgetAttrs>) {
+    const flag = attrs.flag;
+    const defaultLabel = `Default (${flag.defaultValue})`;
+    return m(SettingsCard, {
+      id: flag.id,
+      title: flag.name,
+      description: [
+        flag.description.trim(),
+        ' Re-select a slice (or reload) to refresh flow overlays after changing this.',
+      ],
+      focused: attrs.focused,
+      accent: flag.isOverridden() ? Intent.Primary : undefined,
+      linkHref: `#!/flags/${encodeURIComponent(flag.id)}`,
+      controls: m(
+        Stack,
+        {orientation: 'horizontal', spacing: 'small'},
+        m(TextInput, {
+          type: 'number',
+          min: flag.minValue,
+          max: flag.maxValue,
+          step: 1,
+          value: String(flag.get()),
+          onChange: (s: string) => {
+            const n = Number(s);
+            if (Number.isFinite(n)) {
+              flag.set(n);
+            }
+          },
+        }),
+        m(Button, {
+          variant: ButtonVariant.Filled,
+          label: flag.isOverridden() ? 'Use default' : defaultLabel,
+          disabled: !flag.isOverridden(),
+          onclick: () => flag.reset(),
+        }),
+      ),
+    });
+  }
+}
+
+type FlagsPageEntry =
+  | {kind: 'boolean'; flag: Flag}
+  | {kind: 'number'; flag: NumberFlag};
+
 export interface FlagsPageAttrs {
   readonly subpage?: string;
 }
@@ -153,11 +203,18 @@ export class FlagsPage implements m.ClassComponent<FlagsPageAttrs> {
 
   view({attrs}: m.Vnode<FlagsPageAttrs>): m.Children {
     const isFiltering = this.filterText !== '';
-    const flags = featureFlags
-      .allFlags()
-      .filter((p) => !p.id.startsWith('plugin_'));
+    const entries: FlagsPageEntry[] = [
+      ...featureFlags
+        .allFlags()
+        .filter((p) => !p.id.startsWith('plugin_'))
+        .map((flag) => ({kind: 'boolean' as const, flag})),
+      ...featureFlags
+        .allNumberFlags()
+        .filter((p) => !p.id.startsWith('plugin_'))
+        .map((flag) => ({kind: 'number' as const, flag})),
+    ];
 
-    const finder = new FuzzyFinder(flags, (x) => x.name);
+    const finder = new FuzzyFinder(entries, (x) => x.flag.name);
     const filteredFlags = finder.find(this.filterText);
     const needsReload = channelChanged();
 
@@ -267,11 +324,16 @@ export class FlagsPage implements m.ClassComponent<FlagsPageAttrs> {
           ? this.renderEmptyState(isFiltering)
           : m(
               CardStack,
-              filteredFlags.map((flag) =>
-                m(FlagWidget, {
-                  flag: flag.item,
-                  focused: attrs.subpage === `/${flag.item.id}`,
-                }),
+              filteredFlags.map((row) =>
+                row.item.kind === 'boolean'
+                  ? m(FlagWidget, {
+                      flag: row.item.flag,
+                      focused: attrs.subpage === `/${row.item.flag.id}`,
+                    })
+                  : m(NumberFlagWidget, {
+                      flag: row.item.flag,
+                      focused: attrs.subpage === `/${row.item.flag.id}`,
+                    }),
               ),
             ),
         m(

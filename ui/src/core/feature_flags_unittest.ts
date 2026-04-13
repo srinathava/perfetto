@@ -119,3 +119,64 @@ test('corrupt store is ignored', () => {
 
   expect(foo.isOverridden()).toEqual(false);
 });
+
+test('number flag defaults and clamps', () => {
+  const flags = new Flags(new TestFlagStore());
+  const n = flags.registerNumber({
+    id: 'hop',
+    defaultValue: 2,
+    description: '',
+    minValue: 0,
+    maxValue: 5,
+  });
+  expect(n.get()).toEqual(2);
+  expect(n.isOverridden()).toEqual(false);
+  n.set(99);
+  expect(n.get()).toEqual(5);
+  expect(n.isOverridden()).toEqual(true);
+  n.reset();
+  expect(n.isOverridden()).toEqual(false);
+  expect(n.get()).toEqual(2);
+});
+
+test('number flag overrides are persisted in v2 storage', () => {
+  const store = new TestFlagStore();
+  const flagsA = new Flags(store);
+  const hopA = flagsA.registerNumber({
+    id: 'hop',
+    defaultValue: 1,
+    description: '',
+    minValue: 0,
+    maxValue: 10,
+  });
+  hopA.set(7);
+
+  const flagsB = new Flags(store);
+  const hopB = flagsB.registerNumber({
+    id: 'hop',
+    defaultValue: 1,
+    description: '',
+    minValue: 0,
+    maxValue: 10,
+  });
+  expect(hopB.get()).toEqual(7);
+  expect(hopB.isOverridden()).toEqual(true);
+});
+
+test('cannot register number flag with same id as boolean', () => {
+  const flags = new Flags(new TestFlagStore());
+  flags.register({
+    id: 'same',
+    defaultValue: false,
+    description: '',
+  });
+  expect(() =>
+    flags.registerNumber({
+      id: 'same',
+      defaultValue: 0,
+      description: '',
+      minValue: 0,
+      maxValue: 1,
+    }),
+  ).toThrow('Flag with id "same" is already registered.');
+});

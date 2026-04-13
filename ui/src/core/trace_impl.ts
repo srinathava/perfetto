@@ -42,7 +42,11 @@ import {TraceInfoImpl} from './trace_info_impl';
 import {PageHandler, PageManager} from '../public/page';
 import {createProxy} from '../base/utils';
 import {PageManagerImpl} from './page_manager';
-import {FeatureFlagManager, FlagSettings} from '../public/feature_flag';
+import {
+  FeatureFlagManager,
+  FlagSettings,
+  NumberFlagSettings,
+} from '../public/feature_flag';
 import {SerializedAppState} from './state_serialization_schema';
 import {featureFlags} from './feature_flags';
 import {EvtSource} from '../base/events';
@@ -289,6 +293,8 @@ export class TraceImpl implements Trace, Disposable {
   get featureFlags(): FeatureFlagManager {
     return {
       register: (settings: FlagSettings) => featureFlags.register(settings),
+      registerNumber: (settings: NumberFlagSettings) =>
+        featureFlags.registerNumber(settings),
     };
   }
 

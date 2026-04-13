@@ -14,6 +14,7 @@
 
 export interface FeatureFlagManager {
   register(settings: FlagSettings): Flag;
+  registerNumber(settings: NumberFlagSettings): NumberFlag;
 }
 
 export interface FlagSettings {
@@ -22,6 +23,16 @@ export interface FlagSettings {
   description: string;
   name?: string;
   devOnly?: boolean;
+}
+
+export interface NumberFlagSettings {
+  id: string;
+  defaultValue: number;
+  description: string;
+  name?: string;
+  devOnly?: boolean;
+  minValue: number;
+  maxValue: number;
 }
 
 export interface Flag {
@@ -55,6 +66,20 @@ export interface Flag {
 
   // Get the current state of the flag.
   overriddenState(): OverrideState;
+}
+
+export interface NumberFlag {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly defaultValue: number;
+  readonly minValue: number;
+  readonly maxValue: number;
+
+  get(): number;
+  set(value: number): void;
+  reset(): void;
+  isOverridden(): boolean;
 }
 
 export enum OverrideState {

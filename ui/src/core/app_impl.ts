@@ -18,7 +18,11 @@ import {assertExists, assertTrue} from '../base/assert';
 import {ServiceWorkerController} from '../frontend/service_worker_controller';
 import {App} from '../public/app';
 import {SqlPackage} from '../public/extra_sql_packages';
-import {FeatureFlagManager, FlagSettings} from '../public/feature_flag';
+import {
+  FeatureFlagManager,
+  FlagSettings,
+  NumberFlagSettings,
+} from '../public/feature_flag';
 import {Raf} from '../public/raf';
 import {RouteArgs} from '../public/route_schema';
 import {Setting} from '../public/settings';
@@ -205,6 +209,8 @@ export class AppImpl implements App {
   get featureFlags(): FeatureFlagManager {
     return {
       register: (settings: FlagSettings) => featureFlags.register(settings),
+      registerNumber: (settings: NumberFlagSettings) =>
+        featureFlags.registerNumber(settings),
     };
   }
 

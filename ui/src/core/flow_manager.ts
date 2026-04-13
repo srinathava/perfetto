@@ -30,6 +30,30 @@ const SHOW_INDIRECT_PRECEDING_FLOWS_FLAG = featureFlags.register({
   defaultValue: false,
 });
 
+// `directly_connected_flow()` returns every flow in the slice's connected
+// component. Limit overlay rendering to a local neighborhood of the selection.
+const SLICE_FLOW_MAX_BACKWARD_HOPS_FLAG = featureFlags.registerNumber({
+  id: 'sliceFlowMaxBackwardHops',
+  name: 'Slice flow: max backward hops',
+  description:
+    'When a slice is selected, at most this many incoming flow edges are ' +
+    'drawn backward from that slice (0 hides backward flows).',
+  defaultValue: 2,
+  minValue: 0,
+  maxValue: 32,
+});
+
+const SLICE_FLOW_MAX_FORWARD_HOPS_FLAG = featureFlags.registerNumber({
+  id: 'sliceFlowMaxForwardHops',
+  name: 'Slice flow: max forward hops',
+  description:
+    'When a slice is selected, at most this many outgoing flow edges are ' +
+    'drawn forward from that slice (0 hides forward flows).',
+  defaultValue: 2,
+  minValue: 0,
+  maxValue: 32,
+});
+
 export class FlowManager {
   private _connectedFlows: Flow[] = [];
   private _selectedFlows: Flow[] = [];
@@ -105,6 +129,7 @@ export class FlowManager {
       endProcessName: STR_NULL,
       name: STR_NULL,
       category: STR_NULL,
+      dependencyKind: STR_NULL,
       id: NUM,
       flowToDescendant: NUM,
     });
@@ -124,6 +149,7 @@ export class FlowManager {
       // It is most likelly NULL for all other versions
       const category = nullToUndefined(it.category);
       const name = nullToUndefined(it.name);
+      const dependencyKind = nullToUndefined(it.dependencyKind);
       const id = it.id;
 
       const begin = {
@@ -162,6 +188,7 @@ export class FlowManager {
         dur: it.endSliceStartTs - it.beginSliceEndTs,
         category,
         name,
+        dependencyKind,
         flowToDescendant: !!it.flowToDescendant,
       });
     }
@@ -348,6 +375,7 @@ export class FlowManager {
       (process_in.name || ' ' || process_in.pid) as endProcessName,
       extract_arg(f.arg_set_id, 'cat') as category,
       extract_arg(f.arg_set_id, 'name') as name,
+      extract_arg(f.arg_set_id, 'dependency_kind') as dependencyKind,
       f.id as id,
       slice_is_ancestor(t1.slice_id, t2.slice_id) as flowToDescendant
     from ${connectedFlows} f
@@ -360,7 +388,16 @@ export class FlowManager {
     left join process process_out on process_out.upid = thread_out.upid
     left join process process_in on process_in.upid = thread_in.upid
     `;
-    this.queryFlowEvents(query).then((flows) => this.setConnectedFlows(flows));
+    this.queryFlowEvents(query).then((flows) =>
+      this.setConnectedFlows(
+        limitFlowsToHopNeighborhood(
+          flows,
+          sliceId,
+          SLICE_FLOW_MAX_BACKWARD_HOPS_FLAG.get(),
+          SLICE_FLOW_MAX_FORWARD_HOPS_FLAG.get(),
+        ),
+      ),
+    );
   }
 
   private areaSelected(area: AreaSelection) {
@@ -411,6 +448,7 @@ export class FlowManager {
       NULL as endProcessName,
       extract_arg(f.arg_set_id, 'cat') as category,
       extract_arg(f.arg_set_id, 'name') as name,
+      extract_arg(f.arg_set_id, 'dependency_kind') as dependencyKind,
       f.id as id,
       slice_is_ancestor(t1.slice_id, t2.slice_id) as flowToDescendant
     from flow f
@@ -473,7 +511,7 @@ export class FlowManager {
     if (selection.kind === 'area') {
       this.areaSelected(selection);
     } else {
-      this.setConnectedFlows([]);
+      this.setSelectedFlows([]);
     }
   }
 
@@ -559,6 +597,69 @@ export class FlowManager {
   setCategoryVisible(name: string, value: boolean) {
     this._visibleCategories.set(name, value);
   }
+}
+
+/**
+ * Keeps only flow edges reachable from |centerSliceId| by following at most
+ * |maxForward| consecutive outgoing hops (slice_out → slice_in) and at most
+ * |maxBackward| consecutive incoming hops.
+ */
+function limitFlowsToHopNeighborhood(
+  flows: Flow[],
+  centerSliceId: number,
+  maxBackward: number,
+  maxForward: number,
+): Flow[] {
+  if (flows.length === 0) {
+    return flows;
+  }
+
+  const outgoing = new Map<number, Flow[]>();
+  const incoming = new Map<number, Flow[]>();
+  for (const f of flows) {
+    const from = f.begin.sliceId as number;
+    const to = f.end.sliceId as number;
+    let out = outgoing.get(from);
+    if (out === undefined) {
+      out = [];
+      outgoing.set(from, out);
+    }
+    out.push(f);
+    let inc = incoming.get(to);
+    if (inc === undefined) {
+      inc = [];
+      incoming.set(to, inc);
+    }
+    inc.push(f);
+  }
+
+  const includedFlowIds = new Set<number>();
+
+  let frontier = new Set<number>([centerSliceId]);
+  for (let hop = 0; hop < maxForward; hop++) {
+    const nextFrontier = new Set<number>();
+    for (const sliceId of frontier) {
+      for (const f of outgoing.get(sliceId) ?? []) {
+        includedFlowIds.add(f.id);
+        nextFrontier.add(f.end.sliceId as number);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  frontier = new Set<number>([centerSliceId]);
+  for (let hop = 0; hop < maxBackward; hop++) {
+    const nextFrontier = new Set<number>();
+    for (const sliceId of frontier) {
+      for (const f of incoming.get(sliceId) ?? []) {
+        includedFlowIds.add(f.id);
+        nextFrontier.add(f.begin.sliceId as number);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return flows.filter((f) => includedFlowIds.has(f.id));
 }
 
 // Search |boundFlows| for |flowId| and return the id following it.

@@ -1,7 +1,7 @@
 // Copyright (C) 2021 The Android Open Source Project
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
+// You may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
@@ -17,37 +17,83 @@
 // at import time) if this file starts importing anything we will quickly run
 // into issues with initialization order which will be a pain.
 import {z} from 'zod';
-import {Flag, FlagSettings, OverrideState} from '../public/feature_flag';
+import {
+  Flag,
+  FlagSettings,
+  NumberFlag,
+  NumberFlagSettings,
+  OverrideState,
+} from '../public/feature_flag';
 import {LocalStorage} from './local_storage';
 import {Storage} from './storage';
 
-// Stored state for a number of flags.
-interface FlagOverrides {
+const FLAGS_STORAGE_SCHEMA_V2 = 'v2' as const;
+
+// Stored state for boolean flags.
+interface BooleanFlagOverrides {
   [id: string]: OverrideState;
+}
+
+interface NumberFlagOverrides {
+  [id: string]: number;
+}
+
+function clampToRange(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
 }
 
 class Flags {
   private store: Storage;
   private flags: Map<string, FlagImpl>;
-  private overrides: FlagOverrides;
+  private numberFlags: Map<string, NumberFlagImpl>;
+  private booleanOverrides: BooleanFlagOverrides;
+  private numberOverrides: NumberFlagOverrides;
 
   constructor(store: Storage) {
     this.store = store;
     this.flags = new Map();
-    this.overrides = {};
+    this.numberFlags = new Map();
+    this.booleanOverrides = {};
+    this.numberOverrides = {};
     this.load();
   }
 
   register(settings: FlagSettings): Flag {
     const id = settings.id;
-    if (this.flags.has(id)) {
+    if (this.flags.has(id) || this.numberFlags.has(id)) {
       throw new Error(`Flag with id "${id}" is already registered.`);
     }
 
-    const saved = this.overrides[id];
+    const saved = this.booleanOverrides[id];
     const state = saved === undefined ? OverrideState.DEFAULT : saved;
     const flag = new FlagImpl(this, state, settings);
     this.flags.set(id, flag);
+    return flag;
+  }
+
+  registerNumber(settings: NumberFlagSettings): NumberFlag {
+    const id = settings.id;
+    if (this.flags.has(id) || this.numberFlags.has(id)) {
+      throw new Error(`Flag with id "${id}" is already registered.`);
+    }
+    if (settings.minValue > settings.maxValue) {
+      throw new Error(
+        `Number flag "${id}": minValue must be <= maxValue.`,
+      );
+    }
+    const def = clampToRange(
+      settings.defaultValue,
+      settings.minValue,
+      settings.maxValue,
+    );
+    const savedRaw = this.numberOverrides[id];
+    const flag = new NumberFlagImpl(
+      this,
+      settings,
+      def,
+      savedRaw,
+    );
+    this.numberFlags.set(id, flag);
     return flag;
   }
 
@@ -62,9 +108,23 @@ class Flags {
     return flags;
   }
 
+  allNumberFlags(): NumberFlag[] {
+    const includeDevFlags = ['127.0.0.1', '::1', 'localhost'].includes(
+      window.location.hostname,
+    );
+
+    let flags = [...this.numberFlags.values()];
+    flags = flags.filter((flag) => includeDevFlags || !flag.devOnly);
+    flags.sort((a, b) => a.name.localeCompare(b.name));
+    return flags;
+  }
+
   resetAll() {
     for (const flag of this.flags.values()) {
       flag.state = OverrideState.DEFAULT;
+    }
+    for (const flag of this.numberFlags.values()) {
+      flag.resetInternal();
     }
     this.save();
   }
@@ -72,29 +132,62 @@ class Flags {
   load(): void {
     const o = this.store.load();
 
-    // Check if the given object is a valid FlagOverrides.
-    // This is necessary since someone could modify the persisted flags
-    // behind our backs.
-    const flagsSchema = z.record(
+    const v2Schema = z.object({
+      schema: z.literal(FLAGS_STORAGE_SCHEMA_V2),
+      boolean: z.record(
+        z.string(),
+        z.union([
+          z.literal(OverrideState.TRUE),
+          z.literal(OverrideState.FALSE),
+        ]),
+      ),
+      number: z.record(z.string(), z.number()),
+    });
+
+    const v2 = v2Schema.safeParse(o);
+    if (v2.success) {
+      this.booleanOverrides = v2.data.boolean;
+      this.numberOverrides = v2.data.number;
+      return;
+    }
+
+    const legacySchema = z.record(
       z.string(),
-      z.union([z.literal(OverrideState.TRUE), z.literal(OverrideState.FALSE)]),
+      z.union([
+        z.literal(OverrideState.TRUE),
+        z.literal(OverrideState.FALSE),
+      ]),
     );
-    const {success, data} = flagsSchema.safeParse(o);
-    if (success) {
-      this.overrides = data;
+    const legacy = legacySchema.safeParse(o);
+    if (legacy.success) {
+      this.booleanOverrides = legacy.data;
+      this.numberOverrides = {};
     }
   }
 
   save(): void {
+    const booleanPart: BooleanFlagOverrides = {};
     for (const flag of this.flags.values()) {
       if (flag.isOverridden()) {
-        this.overrides[flag.id] = flag.state;
-      } else {
-        delete this.overrides[flag.id];
+        booleanPart[flag.id] = flag.state;
       }
     }
 
-    this.store.save(this.overrides);
+    const numberPart: NumberFlagOverrides = {};
+    for (const flag of this.numberFlags.values()) {
+      if (flag.isOverridden()) {
+        numberPart[flag.id] = flag.get();
+      }
+    }
+
+    this.booleanOverrides = booleanPart;
+    this.numberOverrides = numberPart;
+
+    this.store.save({
+      schema: FLAGS_STORAGE_SCHEMA_V2,
+      boolean: booleanPart,
+      number: numberPart,
+    });
   }
 }
 
@@ -150,6 +243,84 @@ class FlagImpl implements Flag {
 
   isOverridden(): boolean {
     return this.state !== OverrideState.DEFAULT;
+  }
+}
+
+class NumberFlagImpl implements NumberFlag {
+  registry: Flags;
+  private readonly clampedDefault: number;
+  private overridden: boolean;
+  private value: number;
+
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly defaultValue: number;
+  readonly minValue: number;
+  readonly maxValue: number;
+  readonly devOnly: boolean;
+
+  constructor(
+    registry: Flags,
+    settings: NumberFlagSettings,
+    clampedDefault: number,
+    savedOverride: number | undefined,
+  ) {
+    this.registry = registry;
+    this.clampedDefault = clampedDefault;
+    this.id = settings.id;
+    this.description = settings.description;
+    this.name = settings.name ?? settings.id;
+    this.defaultValue = clampedDefault;
+    this.minValue = settings.minValue;
+    this.maxValue = settings.maxValue;
+    this.devOnly = settings.devOnly || false;
+
+    if (savedOverride !== undefined && Number.isFinite(savedOverride)) {
+      this.overridden = true;
+      this.value = clampToRange(
+        savedOverride,
+        settings.minValue,
+        settings.maxValue,
+      );
+    } else {
+      this.overridden = false;
+      this.value = clampedDefault;
+    }
+  }
+
+  get(): number {
+    return this.overridden ? this.value : this.clampedDefault;
+  }
+
+  set(value: number): void {
+    if (!Number.isFinite(value)) {
+      return;
+    }
+    const next = clampToRange(value, this.minValue, this.maxValue);
+    if (this.overridden && next === this.value) {
+      return;
+    }
+    this.overridden = true;
+    this.value = next;
+    this.registry.save();
+  }
+
+  reset(): void {
+    if (!this.overridden) {
+      return;
+    }
+    this.resetInternal();
+    this.registry.save();
+  }
+
+  resetInternal(): void {
+    this.overridden = false;
+    this.value = this.clampedDefault;
+  }
+
+  isOverridden(): boolean {
+    return this.overridden;
   }
 }
 

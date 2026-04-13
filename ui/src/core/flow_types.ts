@@ -27,6 +27,65 @@ export interface Flow {
 
   category?: string;
   name?: string;
+
+  /** From flow arg_set when present (e.g. JSON `args.dependency_kind`). */
+  dependencyKind?: string;
+}
+
+/** HSL stroke in the flow overlay (`hsl(hue, saturation%, lightness%)`). */
+export interface FlowDependencyArrowColor {
+  readonly hue: number;
+  /** 0–100, second argument to `hsl()`. */
+  readonly saturation: number;
+}
+
+function resolvedDependencyKind(flow: Flow): string | undefined {
+  return (
+    normalizeDependencyKind(flow.dependencyKind) ??
+    dependencyKindFromFlowName(flow.name)
+  );
+}
+
+/**
+ * Maps `dependency_kind` / `depend_*` flow names to HSL for the arrow stroke.
+ * AddrSync uses a cool, saturated red; OtherSync uses yellow-green so it does
+ * not sit next to red on the color wheel (avoids red vs orange-brown confusion).
+ */
+export function flowDependencyArrowHsl(flow: Flow): FlowDependencyArrowColor {
+  const kind = resolvedDependencyKind(flow);
+  switch (kind) {
+    case 'DataSync':
+      return {hue: 122, saturation: 52};
+    case 'AddrSync':
+      return {hue: 356, saturation: 72};
+    case 'MsgSync':
+      return {hue: 238, saturation: 55};
+    case 'OtherSync':
+      return {hue: 82, saturation: 48};
+    default:
+      return {hue: 10, saturation: 50};
+  }
+}
+
+function normalizeDependencyKind(
+  raw: string | undefined,
+): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const t = raw.trim();
+  return t.length > 0 ? t : undefined;
+}
+
+/** Parses e.g. `depend_DataSync` from Chrome-style JSON flow `name`. */
+export function dependencyKindFromFlowName(
+  name: string | undefined,
+): string | undefined {
+  if (!name) {
+    return undefined;
+  }
+  const m = /^depend_(.+)$/.exec(name.trim());
+  return m ? m[1] : undefined;
 }
 
 export interface FlowPoint {

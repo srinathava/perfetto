@@ -21,7 +21,12 @@ import {
   VerticalBounds,
 } from '../../base/geom';
 import {TimeScale} from '../../base/time_scale';
-import {ALL_CATEGORIES, Flow, getFlowCategories} from '../../core/flow_types';
+import {
+  ALL_CATEGORIES,
+  Flow,
+  flowDependencyArrowHsl,
+  getFlowCategories,
+} from '../../core/flow_types';
 import {TraceImpl} from '../../core/trace_impl';
 import {TrackNode} from '../../public/workspace';
 
@@ -29,9 +34,6 @@ const TRACK_GROUP_CONNECTION_OFFSET = 5;
 const TRIANGLE_SIZE = 5;
 const CIRCLE_RADIUS = 3;
 const BEZIER_OFFSET = 30;
-
-const CONNECTED_FLOW_HUE = 10;
-const SELECTED_FLOW_HUE = 230;
 
 const DEFAULT_FLOW_WIDTH = 2;
 const FOCUSED_FLOW_WIDTH = 3;
@@ -80,7 +82,8 @@ export function renderFlows(
     tracks.map((trackInfo) => [trackInfo.node, trackInfo]),
   );
 
-  const drawFlow = (flow: Flow, hue: number) => {
+  const drawFlow = (flow: Flow) => {
+    const {hue, saturation} = flowDependencyArrowHsl(flow);
     const flowStartTs =
       flow.flowToDescendant || flow.begin.sliceStartTs >= flow.end.sliceStartTs
         ? flow.begin.sliceStartTs
@@ -125,7 +128,7 @@ export function renderFlows(
     const end = getConnectionTarget(flow.end.trackUri, flow.end.depth, endX);
 
     if (start && end) {
-      drawArrow(ctx, start, end, intensity, hue, width);
+      drawArrow(ctx, start, end, intensity, hue, saturation, width);
     }
   };
 
@@ -186,7 +189,7 @@ export function renderFlows(
 
   // Render the connected flows
   trace.flows.connectedFlows.forEach((flow) => {
-    drawFlow(flow, CONNECTED_FLOW_HUE);
+    drawFlow(flow);
   });
 
   // Render the selected flows
@@ -197,7 +200,7 @@ export function renderFlows(
         trace.flows.visibleCategories.get(cat) ||
         trace.flows.visibleCategories.get(ALL_CATEGORIES)
       ) {
-        drawFlow(flow, SELECTED_FLOW_HUE);
+        drawFlow(flow);
         break;
       }
     }
@@ -216,10 +219,11 @@ function drawArrow(
   end: VerticalEdgeOrPoint,
   intensity: number,
   hue: number,
+  saturation: number,
   width: number,
 ): void {
-  ctx.strokeStyle = `hsl(${hue}, 50%, ${intensity}%)`;
-  ctx.fillStyle = `hsl(${hue}, 50%, ${intensity}%)`;
+  ctx.strokeStyle = `hsl(${hue}, ${saturation}%, ${intensity}%)`;
+  ctx.fillStyle = `hsl(${hue}, ${saturation}%, ${intensity}%)`;
   ctx.lineWidth = width;
 
   const dist = new Vector2D(end).sub(new Vector2D(start));
