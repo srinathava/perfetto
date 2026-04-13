@@ -2313,9 +2313,24 @@ if (enable_perfetto_re2) {
     visibility = _buildtools_visibility
     include_dirs = [ "re2" ]
     defines = [ "RE2_USE_ABSL" ]
+
+    # On Windows, NULL expands to 0 (not nullptr), which triggers this
+    # warning in re2 headers included from our code.
+    if (is_win && is_clang) {
+      cflags = [ "-Wno-zero-as-null-pointer-constant" ]
+    }
   }
 
-  static_library("re2") {
+  # Use source_set for WASM to avoid the alink step — macOS libtool rejects
+  # emscripten .o files. For native builds, static_library is more efficient
+  # as it deduplicates objects when multiple targets depend on RE2.
+  if (is_wasm) {
+    _re2_target_type = "source_set"
+  } else {
+    _re2_target_type = "static_library"
+  }
+
+  target(_re2_target_type, "re2") {
     visibility = _buildtools_visibility
     sources = [
       "re2/re2/bitmap256.cc",
