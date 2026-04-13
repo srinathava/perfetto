@@ -77,9 +77,7 @@ class Flags {
       throw new Error(`Flag with id "${id}" is already registered.`);
     }
     if (settings.minValue > settings.maxValue) {
-      throw new Error(
-        `Number flag "${id}": minValue must be <= maxValue.`,
-      );
+      throw new Error(`Number flag "${id}": minValue must be <= maxValue.`);
     }
     const def = clampToRange(
       settings.defaultValue,
@@ -87,12 +85,7 @@ class Flags {
       settings.maxValue,
     );
     const savedRaw = this.numberOverrides[id];
-    const flag = new NumberFlagImpl(
-      this,
-      settings,
-      def,
-      savedRaw,
-    );
+    const flag = new NumberFlagImpl(this, settings, def, savedRaw);
     this.numberFlags.set(id, flag);
     return flag;
   }
@@ -153,10 +146,7 @@ class Flags {
 
     const legacySchema = z.record(
       z.string(),
-      z.union([
-        z.literal(OverrideState.TRUE),
-        z.literal(OverrideState.FALSE),
-      ]),
+      z.union([z.literal(OverrideState.TRUE), z.literal(OverrideState.FALSE)]),
     );
     const legacy = legacySchema.safeParse(o);
     if (legacy.success) {

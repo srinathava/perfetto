@@ -67,9 +67,7 @@ export function flowDependencyArrowHsl(flow: Flow): FlowDependencyArrowColor {
   }
 }
 
-function normalizeDependencyKind(
-  raw: string | undefined,
-): string | undefined {
+function normalizeDependencyKind(raw: string | undefined): string | undefined {
   if (!raw) {
     return undefined;
   }
