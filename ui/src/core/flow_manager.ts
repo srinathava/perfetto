@@ -54,6 +54,34 @@ const SLICE_FLOW_MAX_FORWARD_HOPS_FLAG = featureFlags.registerNumber({
   maxValue: 32,
 });
 
+// When enabled, all flows incident on the selected slice are shown (no hop
+// cap), and additionally a single backward *chain* from the begin slice of the
+// focused incoming flow: at each hop we take one incoming edge (largest flow
+// id, matching the default focus rule) for up to N steps. This avoids BFS over
+// all predecessors, which was quadratic/exponential and unusably slow.
+const SLICE_FLOW_FULL_INCIDENT_DEEP_BACKWARD_FLAG = featureFlags.register({
+  id: 'sliceFlowFullIncidentDeepBackward',
+  name: 'Slice flow: full incident + deep backward along focused incoming',
+  description:
+    'Draw every flow touching the selected slice. Also draw one backward chain ' +
+    'from the begin of the focused incoming: at each predecessor slice, follow ' +
+    'the incoming edge with the largest flow id (same tie-break as default ' +
+    'focus). Mod+[ / Mod+] change which incoming is focused at the selection. ' +
+    'Depth limits chain length (0 skips the extra query).',
+  defaultValue: false,
+});
+
+const SLICE_FLOW_FOCUSED_BACKWARD_DEPTH_FLAG = featureFlags.registerNumber({
+  id: 'sliceFlowFocusedBackwardDepth',
+  name: 'Slice flow: focused backward depth (steps)',
+  description:
+    'When "full incident + deep backward" is on, max edges in the backward chain ' +
+    'from the focused incoming source (one incoming per slice per step).',
+  defaultValue: 100,
+  minValue: 0,
+  maxValue: 500,
+});
+
 export class FlowManager {
   private _connectedFlows: Flow[] = [];
   private _selectedFlows: Flow[] = [];
@@ -340,6 +368,11 @@ export class FlowManager {
   }
 
   sliceSelected(sliceId: number) {
+    if (SLICE_FLOW_FULL_INCIDENT_DEEP_BACKWARD_FLAG.get()) {
+      void this.loadSliceFlowsFullIncidentAndDeepBackward(sliceId);
+      return;
+    }
+
     const connectedFlows = SHOW_INDIRECT_PRECEDING_FLOWS_FLAG.get()
       ? `(
            select * from directly_connected_flow(${sliceId})
@@ -348,46 +381,7 @@ export class FlowManager {
          )`
       : `directly_connected_flow(${sliceId})`;
 
-    const query = `
-    -- Include slices.flow to initialise indexes on 'flow.slice_in' and 'flow.slice_out'.
-    INCLUDE PERFETTO MODULE slices.flow;
-
-    select
-      f.slice_out as beginSliceId,
-      t1.track_id as beginTrackId,
-      t1.name as beginSliceName,
-      CHROME_CUSTOM_SLICE_NAME(t1.slice_id) as beginSliceChromeCustomName,
-      t1.category as beginSliceCategory,
-      t1.ts as beginSliceStartTs,
-      (t1.ts+t1.dur) as beginSliceEndTs,
-      t1.depth as beginDepth,
-      (thread_out.name || ' ' || thread_out.tid) as beginThreadName,
-      (process_out.name || ' ' || process_out.pid) as beginProcessName,
-      f.slice_in as endSliceId,
-      t2.track_id as endTrackId,
-      t2.name as endSliceName,
-      CHROME_CUSTOM_SLICE_NAME(t2.slice_id) as endSliceChromeCustomName,
-      t2.category as endSliceCategory,
-      t2.ts as endSliceStartTs,
-      (t2.ts+t2.dur) as endSliceEndTs,
-      t2.depth as endDepth,
-      (thread_in.name || ' ' || thread_in.tid) as endThreadName,
-      (process_in.name || ' ' || process_in.pid) as endProcessName,
-      extract_arg(f.arg_set_id, 'cat') as category,
-      extract_arg(f.arg_set_id, 'name') as name,
-      extract_arg(f.arg_set_id, 'dependency_kind') as dependencyKind,
-      f.id as id,
-      slice_is_ancestor(t1.slice_id, t2.slice_id) as flowToDescendant
-    from ${connectedFlows} f
-    join slice t1 on f.slice_out = t1.slice_id
-    join slice t2 on f.slice_in = t2.slice_id
-    left join thread_track track_out on track_out.id = t1.track_id
-    left join thread thread_out on thread_out.utid = track_out.utid
-    left join thread_track track_in on track_in.id = t2.track_id
-    left join thread thread_in on thread_in.utid = track_in.utid
-    left join process process_out on process_out.upid = thread_out.upid
-    left join process process_in on process_in.upid = thread_in.upid
-    `;
+    const query = sliceFlowProjectionFrom(connectedFlows);
     this.queryFlowEvents(query).then((flows) =>
       this.setConnectedFlows(
         limitFlowsToHopNeighborhood(
@@ -398,6 +392,52 @@ export class FlowManager {
         ),
       ),
     );
+  }
+
+  private async loadSliceFlowsFullIncidentAndDeepBackward(
+    sliceId: number,
+    opts?: {preserveFocus?: boolean},
+  ) {
+    const incidentFlowSource = incidentFlowTableSource(sliceId);
+    const incidentFlows = await this.queryFlowEvents(
+      sliceFlowProjectionFrom(incidentFlowSource),
+    );
+
+    if (
+      this._curSelection?.kind !== 'track_event' ||
+      this._curSelection.eventId !== sliceId
+    ) {
+      return;
+    }
+
+    const depth = SLICE_FLOW_FOCUSED_BACKWARD_DEPTH_FLAG.get();
+    const focusedIncomingId = opts?.preserveFocus
+      ? this._focusedFlowIdLeft
+      : computeDefaultFocusedIncomingFlowId(incidentFlows, sliceId);
+
+    const anchorSliceId = anchorSliceForFocusedIncoming(
+      incidentFlows,
+      sliceId,
+      focusedIncomingId,
+    );
+
+    let deepFlows: Flow[] = [];
+    if (depth > 0) {
+      const deepSource = backwardFocusedChainFlowSource(anchorSliceId, depth);
+      deepFlows = await this.queryFlowEvents(
+        sliceFlowProjectionFrom(deepSource),
+      );
+    }
+
+    if (
+      this._curSelection?.kind !== 'track_event' ||
+      this._curSelection.eventId !== sliceId
+    ) {
+      return;
+    }
+
+    const merged = mergeDeepThenIncidentFlows(deepFlows, incidentFlows);
+    this.setConnectedFlows(merged, {resetFocus: !opts?.preserveFocus});
   }
 
   private areaSelected(area: AreaSelection) {
@@ -464,8 +504,15 @@ export class FlowManager {
     this.queryFlowEvents(query).then((flows) => this.setSelectedFlows(flows));
   }
 
-  private setConnectedFlows(connectedFlows: Flow[]) {
+  private setConnectedFlows(
+    connectedFlows: Flow[],
+    options?: {resetFocus?: boolean},
+  ) {
     this._connectedFlows = connectedFlows;
+    const resetFocus = options?.resetFocus !== false;
+    if (!resetFocus) {
+      return;
+    }
     // If a chrome slice is selected and we have any flows in connectedFlows
     // we will find the flows on the right and left of that slice to set a default
     // focus. In all other cases the focusedFlowId(Left|Right) will be set to -1.
@@ -538,6 +585,11 @@ export class FlowManager {
         this._focusedFlowIdLeft,
       );
       this._focusedFlowIdLeft = nextFlowId;
+      if (SLICE_FLOW_FULL_INCIDENT_DEEP_BACKWARD_FLAG.get()) {
+        void this.loadSliceFlowsFullIncidentAndDeepBackward(sliceId, {
+          preserveFocus: true,
+        });
+      }
     } else {
       const nextFlowId = findAnotherFlowExcept(
         boundFlows,
@@ -597,6 +649,144 @@ export class FlowManager {
   setCategoryVisible(name: string, value: boolean) {
     this._visibleCategories.set(name, value);
   }
+}
+
+// SQL: project flow rows (|flowSourceExpr| must define alias `f` compatible
+// with the `flow` table, or be a table-valued function name such as
+// `directly_connected_flow(123)`).
+function sliceFlowProjectionFrom(flowSourceExpr: string): string {
+  return `
+    -- Include slices.flow to initialise indexes on 'flow.slice_in' and 'flow.slice_out'.
+    INCLUDE PERFETTO MODULE slices.flow;
+
+    select
+      f.slice_out as beginSliceId,
+      t1.track_id as beginTrackId,
+      t1.name as beginSliceName,
+      CHROME_CUSTOM_SLICE_NAME(t1.slice_id) as beginSliceChromeCustomName,
+      t1.category as beginSliceCategory,
+      t1.ts as beginSliceStartTs,
+      (t1.ts+t1.dur) as beginSliceEndTs,
+      t1.depth as beginDepth,
+      (thread_out.name || ' ' || thread_out.tid) as beginThreadName,
+      (process_out.name || ' ' || process_out.pid) as beginProcessName,
+      f.slice_in as endSliceId,
+      t2.track_id as endTrackId,
+      t2.name as endSliceName,
+      CHROME_CUSTOM_SLICE_NAME(t2.slice_id) as endSliceChromeCustomName,
+      t2.category as endSliceCategory,
+      t2.ts as endSliceStartTs,
+      (t2.ts+t2.dur) as endSliceEndTs,
+      t2.depth as endDepth,
+      (thread_in.name || ' ' || thread_in.tid) as endThreadName,
+      (process_in.name || ' ' || process_in.pid) as endProcessName,
+      extract_arg(f.arg_set_id, 'cat') as category,
+      extract_arg(f.arg_set_id, 'name') as name,
+      extract_arg(f.arg_set_id, 'dependency_kind') as dependencyKind,
+      f.id as id,
+      slice_is_ancestor(t1.slice_id, t2.slice_id) as flowToDescendant
+    from ${flowSourceExpr} f
+    join slice t1 on f.slice_out = t1.slice_id
+    join slice t2 on f.slice_in = t2.slice_id
+    left join thread_track track_out on track_out.id = t1.track_id
+    left join thread thread_out on thread_out.utid = track_out.utid
+    left join thread_track track_in on track_in.id = t2.track_id
+    left join thread thread_in on thread_in.utid = track_in.utid
+    left join process process_out on process_out.upid = thread_out.upid
+    left join process process_in on process_in.upid = thread_in.upid
+    `;
+}
+
+function incidentFlowTableSource(sliceId: number): string {
+  if (SHOW_INDIRECT_PRECEDING_FLOWS_FLAG.get()) {
+    return `(
+      select * from flow where slice_out = ${sliceId} or slice_in = ${sliceId}
+      union
+      select * from preceding_flow(${sliceId})
+    )`;
+  }
+  return `(
+    select * from flow where slice_out = ${sliceId} or slice_in = ${sliceId}
+  )`;
+}
+
+// One backward step per slice: the incoming flow with max(id), then recurse
+// from its slice_out. At most |maxDepth| edges (not a BFS over all in-edges).
+function backwardFocusedChainFlowSource(
+  anchorSliceId: number,
+  maxDepth: number,
+): string {
+  return `(
+    with recursive backward_chain(curr_slice, hop, flow_id) as (
+      select ${anchorSliceId} as curr_slice, 0 as hop, cast(null as long) as flow_id
+      union all
+      select
+        ft.slice_out,
+        bc.hop + 1,
+        ft.id
+      from backward_chain bc
+      inner join flow ft
+        on ft.slice_in = bc.curr_slice
+        and ft.id = (
+          select max(f2.id) from flow f2 where f2.slice_in = bc.curr_slice
+        )
+      where bc.hop < ${maxDepth}
+    )
+    select f.*
+    from flow f
+    where f.id in (
+      select flow_id from backward_chain where flow_id is not null
+    )
+  )`;
+}
+
+function computeDefaultFocusedIncomingFlowId(
+  flows: Flow[],
+  sliceId: number,
+): number {
+  let left = -1;
+  for (const flow of flows) {
+    if (flow.end.sliceId === sliceId) {
+      left = flow.id;
+    }
+  }
+  return left;
+}
+
+function anchorSliceForFocusedIncoming(
+  flows: Flow[],
+  sliceId: number,
+  focusedIncomingFlowId: number,
+): number {
+  if (focusedIncomingFlowId === -1) {
+    return sliceId;
+  }
+  const flow = flows.find((f) => f.id === focusedIncomingFlowId);
+  if (!flow || flow.end.sliceId !== sliceId) {
+    return sliceId;
+  }
+  return flow.begin.sliceId as unknown as number;
+}
+
+function mergeDeepThenIncidentFlows(
+  deepFlows: Flow[],
+  incidentFlows: Flow[],
+): Flow[] {
+  const seen = new Set<number>();
+  const out: Flow[] = [];
+  for (const f of deepFlows) {
+    if (!seen.has(f.id)) {
+      seen.add(f.id);
+      out.push(f);
+    }
+  }
+  for (const f of incidentFlows) {
+    if (!seen.has(f.id)) {
+      seen.add(f.id);
+      out.push(f);
+    }
+  }
+  return out;
 }
 
 /**
